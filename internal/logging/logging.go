@@ -86,17 +86,17 @@ func (h *fanout) Handle(ctx context.Context, record slog.Record) error {
 }
 
 func (h *fanout) WithAttrs(attrs []slog.Attr) slog.Handler {
-	copy := &fanout{level: h.level}
+	fanoutCopy := &fanout{level: h.level}
 	for _, handler := range h.handlers {
-		copy.handlers = append(copy.handlers, handler.WithAttrs(attrs))
+		fanoutCopy.handlers = append(fanoutCopy.handlers, handler.WithAttrs(attrs))
 	}
-	return copy
+	return fanoutCopy
 }
 
 func (h *fanout) WithGroup(name string) slog.Handler {
-	copy := &fanout{level: h.level}
+	fanoutCopy := &fanout{level: h.level}
 	for _, handler := range h.handlers {
-		copy.handlers = append(copy.handlers, handler.WithGroup(name))
+		fanoutCopy.handlers = append(fanoutCopy.handlers, handler.WithGroup(name))
 	}
-	return copy
+	return fanoutCopy
 }
