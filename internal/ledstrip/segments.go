@@ -43,51 +43,73 @@ func validateSegments(segments []*Segment) error {
 }
 
 func segmentCommands(before device.Snapshot, state map[string]any, segments []*Segment) ([]map[string]any, error) {
-	pixels, err := device.Field[int](before.DPS, dpPixels)
+	count, err := segmentCount(before)
 	if err != nil {
 		return nil, err
-	}
-	configured, err := device.Field[int](before.DPS, dpConfiguredCount)
-	if err != nil {
-		return nil, err
-	}
-	if pixels == nil || *pixels < 1 {
-		return nil, &device.Error{Code: "unsupported_setting", Result: "failed"}
-	}
-	count := *pixels
-	if configured != nil {
-		if *configured < 1 || *configured > count {
-			return nil, &device.Error{Code: "invalid_device_response", Result: "failed"}
-		}
-		count = *configured
-	}
-	if count > maxSegmentNumber {
-		return nil, &device.Error{Code: "unsupported_setting", Result: "failed"}
 	}
 	if len(segments) > count {
 		return nil, &device.Error{Code: "segment_out_of_range", Result: "failed"}
 	}
+	if err := validatePaintReady(before, state); err != nil {
+		return nil, err
+	}
+	groups := groupSegments(segments)
+	commands := make([]map[string]any, 0, len(groups))
+	for _, group := range groups {
+		commands = append(commands, map[string]any{dpPaint: encodePaint(count, group.color, group.indices)})
+	}
+	return commands, nil
+}
 
+func segmentCount(before device.Snapshot) (int, error) {
+	pixels, err := device.Field[int](before.DPS, dpPixels)
+	if err != nil {
+		return 0, err
+	}
+	configured, err := device.Field[int](before.DPS, dpConfiguredCount)
+	if err != nil {
+		return 0, err
+	}
+	if pixels == nil || *pixels < 1 {
+		return 0, &device.Error{Code: "unsupported_setting", Result: "failed"}
+	}
+	count := *pixels
+	if configured != nil {
+		if *configured < 1 || *configured > count {
+			return 0, &device.Error{Code: "invalid_device_response", Result: "failed"}
+		}
+		count = *configured
+	}
+	if count > maxSegmentNumber {
+		return 0, &device.Error{Code: "unsupported_setting", Result: "failed"}
+	}
+	return count, nil
+}
+
+func validatePaintReady(before device.Snapshot, state map[string]any) error {
 	on, err := device.Field[bool](before.DPS, dpPower)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	mode, err := device.Field[string](before.DPS, dpMode)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	powerWillBeOn := state[dpPower] == true || (on != nil && *on)
 	modeWillBeColour := state[dpMode] == "colour" || (mode != nil && *mode == "colour")
 	if !powerWillBeOn || !modeWillBeColour {
-		return nil, &device.Error{Code: "light_not_ready_for_paint", Result: "failed"}
+		return &device.Error{Code: "light_not_ready_for_paint", Result: "failed"}
 	}
+	return nil
+}
 
-	// One paint command can apply one HSV color to several indices.
-	type selection struct {
-		color   hsv
-		indices []byte
-	}
-	groups := make([]selection, 0)
+type paintSelection struct {
+	color   hsv
+	indices []byte
+}
+
+func groupSegments(segments []*Segment) []paintSelection {
+	groups := make([]paintSelection, 0)
 	groupIndex := make(map[hsv]int)
 	for i, segment := range segments {
 		if segment == nil {
@@ -99,15 +121,11 @@ func segmentCommands(before device.Snapshot, state map[string]any, segments []*S
 		if !exists {
 			index = len(groups)
 			groupIndex[color] = index
-			groups = append(groups, selection{color: color})
+			groups = append(groups, paintSelection{color: color})
 		}
 		groups[index].indices = append(groups[index].indices, byte(i+1))
 	}
-	commands := make([]map[string]any, 0, len(groups))
-	for _, group := range groups {
-		commands = append(commands, map[string]any{dpPaint: encodePaint(count, group.color, group.indices)})
-	}
-	return commands, nil
+	return groups
 }
 
 func encodePaint(count int, color hsv, indices []byte) string {

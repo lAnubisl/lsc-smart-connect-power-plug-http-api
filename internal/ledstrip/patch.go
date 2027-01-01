@@ -19,12 +19,8 @@ func (p Patch) Validate() error {
 		return fmt.Errorf("provide at least one light setting")
 	}
 	if p.Color != nil {
-		color := *p.Color
-		if !validRGB(color) {
-			return fmt.Errorf("color must be a #RRGGBB hex value")
-		}
-		if color == "#000000" {
-			return fmt.Errorf("use on=false to turn the light off")
+		if err := p.validateColor(); err != nil {
+			return err
 		}
 	}
 	if p.BrightnessPercent != nil && (*p.BrightnessPercent < 1 || *p.BrightnessPercent > 100) {
@@ -38,6 +34,17 @@ func (p Patch) Validate() error {
 			return fmt.Errorf("segments cannot be combined with on=false")
 		}
 		return validateSegments(p.Segments)
+	}
+	return nil
+}
+
+func (p Patch) validateColor() error {
+	color := *p.Color
+	if !validRGB(color) {
+		return fmt.Errorf("color must be a #RRGGBB hex value")
+	}
+	if color == "#000000" {
+		return fmt.Errorf("use on=false to turn the light off")
 	}
 	return nil
 }

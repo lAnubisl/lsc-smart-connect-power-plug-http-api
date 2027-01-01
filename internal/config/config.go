@@ -72,6 +72,16 @@ func Load(path string) (Config, error) {
 }
 
 func (c *Config) validate() error {
+	if err := c.validateHTTP(); err != nil {
+		return err
+	}
+	if err := c.validateLogging(); err != nil {
+		return err
+	}
+	return c.validateDevices()
+}
+
+func (c *Config) validateHTTP() error {
 	if c.HTTP.Listen == "" {
 		c.HTTP.Listen = "127.0.0.1:8080"
 	}
@@ -86,6 +96,10 @@ func (c *Config) validate() error {
 	if c.HTTP.RequestTimeoutSeconds < 1 || c.HTTP.RequestTimeoutSeconds > 120 {
 		return fmt.Errorf("http.request_timeout_seconds must be between 1 and 120")
 	}
+	return nil
+}
+
+func (c *Config) validateLogging() error {
 	if c.Logging.Level == "" {
 		c.Logging.Level = "info"
 	}
@@ -103,6 +117,10 @@ func (c *Config) validate() error {
 			return fmt.Errorf("logging.otel.endpoint must be an HTTP(S) origin without a path or credentials")
 		}
 	}
+	return nil
+}
+
+func (c *Config) validateDevices() error {
 	ids := make(map[string]bool)
 	devices := make(map[string]bool)
 	addresses := make(map[string]bool)
@@ -117,24 +135,31 @@ func (c *Config) validate() error {
 	} {
 		for i, p := range group.devices {
 			label := fmt.Sprintf("%s[%d]", group.name, i)
-			if !idPattern.MatchString(p.ID) || ids[p.ID] {
-				return fmt.Errorf("%s: id must be unique and contain 1..64 letters, digits, underscores, or hyphens", label)
+			if err := validateDevice(p, label, group.profile, idPattern, ids, devices, addresses); err != nil {
+				return err
 			}
-			if strings.TrimSpace(p.DeviceID) == "" || devices[p.DeviceID] {
-				return fmt.Errorf("%s: device_id must be nonempty and unique", label)
-			}
-			ip := net.ParseIP(p.Address)
-			if ip == nil || ip.IsUnspecified() || ip.IsMulticast() || addresses[ip.String()] {
-				return fmt.Errorf("%s: address must be a unique unicast IP address", label)
-			}
-			if len(p.LocalKey) != 16 {
-				return fmt.Errorf("%s: local_key must contain exactly 16 bytes", label)
-			}
-			if p.Protocol != "3.5" || p.Profile != group.profile {
-				return fmt.Errorf("%s: supported protocol is 3.5 and profile is %s", label, group.profile)
-			}
-			ids[p.ID], devices[p.DeviceID], addresses[ip.String()] = true, true, true
 		}
 	}
+	return nil
+}
+
+func validateDevice(p Device, label, profile string, idPattern *regexp.Regexp, ids, devices, addresses map[string]bool) error {
+	if !idPattern.MatchString(p.ID) || ids[p.ID] {
+		return fmt.Errorf("%s: id must be unique and contain 1..64 letters, digits, underscores, or hyphens", label)
+	}
+	if strings.TrimSpace(p.DeviceID) == "" || devices[p.DeviceID] {
+		return fmt.Errorf("%s: device_id must be nonempty and unique", label)
+	}
+	ip := net.ParseIP(p.Address)
+	if ip == nil || ip.IsUnspecified() || ip.IsMulticast() || addresses[ip.String()] {
+		return fmt.Errorf("%s: address must be a unique unicast IP address", label)
+	}
+	if len(p.LocalKey) != 16 {
+		return fmt.Errorf("%s: local_key must contain exactly 16 bytes", label)
+	}
+	if p.Protocol != "3.5" || p.Profile != profile {
+		return fmt.Errorf("%s: supported protocol is 3.5 and profile is %s", label, profile)
+	}
+	ids[p.ID], devices[p.DeviceID], addresses[ip.String()] = true, true, true
 	return nil
 }
