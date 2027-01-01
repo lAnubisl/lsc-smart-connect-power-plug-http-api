@@ -66,22 +66,11 @@ func (s *Service) Exchange(ctx context.Context, id string, buildPlan func(Snapsh
 	if ctx.Err() != nil {
 		return snapshot, contextError(ctx)
 	}
-	// Nine slots allow one active operation and at most eight waiting requests.
-	select {
-	case d.slots <- struct{}{}:
-		defer func() { <-d.slots }()
-	default:
-		return snapshot, &Error{Code: s.group + "_busy", Result: "failed"}
+	if err := s.acquire(ctx, d); err != nil {
+		return snapshot, err
 	}
-	select {
-	case d.gate <- struct{}{}:
-		defer func() { <-d.gate }()
-	case <-ctx.Done():
-		return snapshot, contextError(ctx)
-	}
-	if ctx.Err() != nil {
-		return snapshot, contextError(ctx)
-	}
+	defer func() { <-d.gate }()
+	defer func() { <-d.slots }()
 	operation := "read"
 	if buildPlan != nil {
 		operation = "write"
@@ -89,24 +78,7 @@ func (s *Service) Exchange(ctx context.Context, id string, buildPlan func(Snapsh
 	started := time.Now()
 	logger := s.logger.With("request_id", logging.RequestID(ctx))
 	writeAttempted := false
-	defer func() {
-		if err != nil {
-			var failure *Error
-			if !errors.As(err, &failure) {
-				failure = &Error{Code: tuyalan.SafeError(err), Result: "failed"}
-				if ctx.Err() != nil {
-					failure = contextError(ctx)
-				}
-			}
-			if writeAttempted {
-				failure.Result = "unknown"
-			}
-			err = failure
-			logger.WarnContext(ctx, "device operation failed", s.group+"_id", id, "operation", operation, "code", failure.Code, "result", failure.Result, "duration_ms", time.Since(started).Milliseconds())
-		} else {
-			logger.InfoContext(ctx, "device operation completed", s.group+"_id", id, "operation", operation, "duration_ms", time.Since(started).Milliseconds())
-		}
-	}()
+	defer s.finishExchange(ctx, id, operation, started, logger, &writeAttempted, &err)
 	client, err := tuyalan.Connect(ctx, d.config.Address, d.config.LocalKey)
 	if err != nil {
 		return snapshot, err
@@ -123,6 +95,46 @@ func (s *Service) Exchange(ctx context.Context, id string, buildPlan func(Snapsh
 	}
 	snapshot, writeAttempted, err = s.applyWritePlan(ctx, client, snapshot, plan)
 	return snapshot, err
+}
+
+func (s *Service) acquire(ctx context.Context, d *endpoint) error {
+	// Nine slots allow one active operation and at most eight waiting requests.
+	select {
+	case d.slots <- struct{}{}:
+	default:
+		return &Error{Code: s.group + "_busy", Result: "failed"}
+	}
+	select {
+	case d.gate <- struct{}{}:
+	case <-ctx.Done():
+		<-d.slots
+		return contextError(ctx)
+	}
+	if ctx.Err() != nil {
+		<-d.gate
+		<-d.slots
+		return contextError(ctx)
+	}
+	return nil
+}
+
+func (s *Service) finishExchange(ctx context.Context, id, operation string, started time.Time, logger *slog.Logger, writeAttempted *bool, err *error) {
+	if *err == nil {
+		logger.InfoContext(ctx, "device operation completed", s.group+"_id", id, "operation", operation, "duration_ms", time.Since(started).Milliseconds())
+		return
+	}
+	var failure *Error
+	if !errors.As(*err, &failure) {
+		failure = &Error{Code: tuyalan.SafeError(*err), Result: "failed"}
+		if ctx.Err() != nil {
+			failure = contextError(ctx)
+		}
+	}
+	if *writeAttempted {
+		failure.Result = "unknown"
+	}
+	*err = failure
+	logger.WarnContext(ctx, "device operation failed", s.group+"_id", id, "operation", operation, "code", failure.Code, "result", failure.Result, "duration_ms", time.Since(started).Milliseconds())
 }
 
 func (s *Service) applyWritePlan(ctx context.Context, client *tuyalan.Client, snapshot Snapshot, plan WritePlan) (Snapshot, bool, error) {
